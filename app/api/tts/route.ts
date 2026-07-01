@@ -56,7 +56,16 @@ export async function POST(req: NextRequest) {
   if (!script?.trim()) return NextResponse.json({ error: 'No script' }, { status: 400 });
 
   if (voice === 'eddie-clone') {
-    return NextResponse.redirect('/eddie-voice.wav');
+    try {
+      const res = await fetch(new URL('/eddie-voice.wav', req.url).toString());
+      if (!res.ok) return NextResponse.json({ error: 'Voice file not found' }, { status: 404 });
+      const buf = await res.arrayBuffer();
+      return new NextResponse(buf, {
+        headers: { 'Content-Type': 'audio/wav', 'X-Engine': 'eddie-voice' },
+      });
+    } catch (err) {
+      return NextResponse.json({ error: 'Failed to load voice file' }, { status: 500 });
+    }
   }
 
   const apiKey = process.env.OPENAI_API_KEY;
