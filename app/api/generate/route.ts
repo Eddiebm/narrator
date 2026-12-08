@@ -31,40 +31,58 @@ ${content}
 
 Return only the narration text. No labels, no quotes.`;
 
-async function generateWithOpenAI(content: string, style: PresentationStyle, apiKey: string): Promise<string> {
-  const res = await fetch('https://api.openai.com/v1/chat/completions', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify({
-      model: 'gpt-4o-mini',
-      max_tokens: 300,
-      messages: [{ role: 'user', content: PROMPT(style, content) }],
-    }),
-  });
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`OpenAI ${res.status}: ${text}`);
-  }
-  const data = await res.json();
-  return data.choices[0].message.content?.trim() ?? '';
+async function sleep(ms: number) {
+  return new Promise((r) => setTimeout(r, ms));
 }
 
-async function generateWithOpenRouter(content: string, style: PresentationStyle, apiKey: string): Promise<string> {
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+async function generateWithOpenAI(content: string, style: PresentationStyle, apiKey: string): Promise<string | null> {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const res = await fetch('https://api.openai.com/v1/chat/completions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
       body: JSON.stringify({
-        model: 'google/gemini-2.0-flash-001',
-        max_tokens: 500,
+        model: 'gpt-4o-mini',
+        max_tokens: 800,
         messages: [{ role: 'user', content: PROMPT(style, content) }],
       }),
     });
 
     if (res.status === 429) {
       const retryAfter = res.headers.get('retry-after');
-      const waitMs = retryAfter ? parseInt(retryAfter, 10) * 1000 : (attempt + 1) * 6000;
-      await new Promise((r) => setTimeout(r, waitMs));
+      const waitMs = retryAfter ? parseInt(retryAfter, 10) * 1000 : (attempt + 1) * 8000;
+      await sleep(waitMs);
+      continue;
+    }
+
+    if (!res.ok) {
+      // Non-rate-limit error — don't retry
+      return null;
+    }
+
+    const data = await res.json();
+    return data.choices[0].message.content?.trim() ?? '';
+  }
+
+  // Exhausted OpenAI retries — signal caller to fall through
+  return null;
+}
+
+async function generateWithOpenRouter(content: string, style: PresentationStyle, apiKey: string): Promise<string> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({
+        model: 'google/gemini-2.0-flash-001',
+        max_tokens: 800,
+        messages: [{ role: 'user', content: PROMPT(style, content) }],
+      }),
+    });
+
+    if (res.status === 429) {
+      const retryAfter = res.headers.get('retry-after');
+      const waitMs = retryAfter ? parseInt(retryAfter, 10) * 1000 : (attempt + 1) * 8000;
+      await sleep(waitMs);
       continue;
     }
 
@@ -77,7 +95,10 @@ async function generateWithOpenRouter(content: string, style: PresentationStyle,
     return data.choices[0].message.content?.trim() ?? '';
   }
 
-  throw new Error('Too many requests — please try again in a moment.');
+  return NextResponse.json(
+    { error: 'Rate limited — please wait a moment and retry.' },
+    { status: 429 }
+  ) as never;
 }
 
 export async function POST(request: NextRequest) {
@@ -97,21 +118,26 @@ export async function POST(request: NextRequest) {
 
     if (!content.trim()) return NextResponse.json({ script: '' });
 
-    // Prefer OpenAI (faster, higher rate limits) — fall back to OpenRouter
     const openaiKey = process.env.OPENAI_API_KEY;
     const openrouterKey = process.env.OPENROUTER_API_KEY;
 
+    // Try OpenAI first; null means rate-limited or error → fall through
     if (openaiKey) {
       const script = await generateWithOpenAI(content, style, openaiKey);
-      return NextResponse.json({ script });
+      if (script !== null) return NextResponse.json({ script });
     }
 
-    if (!openrouterKey) throw new Error('No API key configured');
+    // Fall through to OpenRouter
+    if (!openrouterKey) {
+      return NextResponse.json({ error: 'Rate limited — please wait a moment and retry.' }, { status: 429 });
+    }
+
     const script = await generateWithOpenRouter(content, style, openrouterKey);
     return NextResponse.json({ script });
 
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ error: message }, { status: 500 });
+    const status = message.includes('429') || message.includes('Rate limited') ? 429 : 500;
+    return NextResponse.json({ error: message }, { status });
   }
 }

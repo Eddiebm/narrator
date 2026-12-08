@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { Play, Pause, Loader2, Radio, Rss } from 'lucide-react';
+import { Play, Pause, Loader2, Radio, Rss, Download } from 'lucide-react';
 
 interface ShareData {
   type: 'reader' | 'podcast' | 'script' | 'narrator';
@@ -27,6 +27,8 @@ export default function SharePage({ params }: { params: { id: string } }) {
   const [notFound, setNotFound] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [isDownloading, setIsDownloading] = useState(false);
+  const [downloadProgress, setDownloadProgress] = useState({ current: 0, total: 0 });
   const [currentIdx, setCurrentIdx] = useState(0);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioCacheRef = useRef<Map<number, string>>(new Map());
@@ -121,6 +123,36 @@ export default function SharePage({ params }: { params: { id: string } }) {
       if (err instanceof Error && err.name !== 'AbortError') setIsPlaying(false);
     }
   }, [data, fetchReaderAudio, fetchPodcastAudio]);
+
+  const downloadAudio = useCallback(async () => {
+    if (!data || isDownloading) return;
+    const items = data.type === 'reader' ? data.content.paragraphs : data.content.lines;
+    if (!items?.length) return;
+    setIsDownloading(true);
+    setDownloadProgress({ current: 0, total: items.length });
+    try {
+      const blobs: Blob[] = [];
+      for (let i = 0; i < items.length; i++) {
+        const url = data.type === 'reader'
+          ? await fetchReaderAudio(i)
+          : await fetchPodcastAudio(i);
+        if (url) {
+          const res = await fetch(url);
+          blobs.push(await res.blob());
+        }
+        setDownloadProgress({ current: i + 1, total: items.length });
+      }
+      if (!blobs.length) return;
+      const combined = new Blob(blobs, { type: 'audio/mpeg' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(combined);
+      a.download = `${data.name || 'recording'}.mp3`;
+      a.click();
+    } finally {
+      setIsDownloading(false);
+      setDownloadProgress({ current: 0, total: 0 });
+    }
+  }, [data, isDownloading, fetchReaderAudio, fetchPodcastAudio]);
 
   const togglePlay = useCallback(() => {
     if (!data) return;
@@ -271,7 +303,8 @@ export default function SharePage({ params }: { params: { id: string } }) {
 
       {/* Playback bar — hidden for script/narrator shares */}
       {!isScript && !isNarrator && <div className="fixed bottom-0 left-0 right-0 bg-surface/95 backdrop-blur border-t border-surface-border">
-        <div className="max-w-3xl mx-auto px-4 py-4 flex items-center justify-center">
+        <div className="max-w-3xl mx-auto px-4 py-4 flex items-center">
+          <div className="flex-1" />
           <button
             onClick={togglePlay}
             disabled={isLoading}
@@ -283,6 +316,17 @@ export default function SharePage({ params }: { params: { id: string } }) {
               ? <Pause className="w-6 h-6 text-white" />
               : <Play className="w-6 h-6 text-white ml-0.5" />}
           </button>
+          <div className="flex-1 flex justify-end">
+            <button
+              onClick={downloadAudio}
+              disabled={isDownloading}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-card border border-surface-border hover:border-accent disabled:opacity-50 text-sm rounded-lg font-medium transition-all"
+            >
+              {isDownloading
+                ? <><Loader2 className="w-3.5 h-3.5 animate-spin" /><span>{downloadProgress.current}/{downloadProgress.total}</span></>
+                : <><Download className="w-3.5 h-3.5" /><span>MP3</span></>}
+            </button>
+          </div>
         </div>
       </div>}
     </div>

@@ -1,3 +1,5 @@
+export const runtime = 'edge';
+
 import { NextRequest, NextResponse } from 'next/server';
 import { MODELS } from '@/lib/models';
 
@@ -15,24 +17,43 @@ export interface Host {
 }
 
 export async function POST(req: NextRequest) {
+  const apiKey = process.env.OPENROUTER_API_KEY;
+  if (!apiKey) throw new Error('OPENROUTER_API_KEY is not set');
+
   const { slideContent, hosts } = (await req.json()) as {
     slideContent: string; // concatenated slide text
     hosts: Host[];
   };
 
   if (!slideContent?.trim()) return NextResponse.json({ error: 'No content' }, { status: 400 });
-  if (!hosts?.length || hosts.length < 2) return NextResponse.json({ error: 'Need at least 2 hosts' }, { status: 400 });
+  if (!hosts?.length) return NextResponse.json({ error: 'At least one host is required' }, { status: 400 });
 
-  const hostDescriptions = hosts
-    .map((h) => `- ${h.name}: ${h.personality}`)
-    .join('\n');
+  const isSolo = hosts.length === 1;
+  const host = hosts[0];
 
-  const hostNames = hosts.map((h) => h.name).join(', ');
+  const prompt = isSolo
+    ? `You are writing a spoken audio narration for a single presenter who has just reviewed a presentation.
 
-  const prompt = `You are writing a lively, engaging podcast conversation between ${hosts.length} hosts who are discussing a presentation they've just reviewed.
+Narrator: ${host.name}
+Style: ${host.personality}
+
+Rules:
+- Write in a natural, spoken voice — complete sentences, good rhythm, no bullet points
+- Break the narration into short paragraphs (2-4 sentences each) — each paragraph is one audio segment
+- Cover all the key themes and insights from the presentation
+- Add commentary, context, and perspective — don't just summarise
+- Aim for 15-25 paragraphs — a 4-7 minute spoken piece
+- End with a memorable closing thought
+
+Return ONLY a JSON array where every item has the same speaker name. No markdown fences, no extra text. Format:
+[{"speaker":"${host.name}","text":"..."},{"speaker":"${host.name}","text":"..."},...]
+
+Presentation content:
+${slideContent.slice(0, 8000)}`
+    : `You are writing a lively, engaging podcast conversation between ${hosts.length} hosts who are discussing a presentation they've just reviewed.
 
 Hosts:
-${hostDescriptions}
+${hosts.map((h) => `- ${h.name}: ${h.personality}`).join('\n')}
 
 Rules:
 - Each host speaks in their own distinct style and perspective
@@ -54,7 +75,7 @@ ${slideContent.slice(0, 8000)}`;
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
+      Authorization: `Bearer ${apiKey}`,
     },
     body: JSON.stringify({
       model: MODELS.scriptGeneration,

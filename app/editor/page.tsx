@@ -23,6 +23,8 @@ import type { SlideData, Voice, PresentationStyle, NarratorSession } from '@/lib
 import { VOICES } from '@/lib/types';
 import { loadPptx } from '@/lib/idb';
 import SlideCard from '@/components/SlideCard';
+import MusicMixer from '@/components/MusicMixer';
+import { mixVoiceWithMusic, type MusicSource } from '@/lib/audioMix';
 
 export default function EditorPage() {
   const router = useRouter();
@@ -44,6 +46,8 @@ export default function EditorPage() {
   const [shareCopied, setShareCopied] = useState(false);
   const [isEmailingPackage, setIsEmailingPackage] = useState(false);
   const [emailPackagePhase, setEmailPackagePhase] = useState('');
+  const [musicSource, setMusicSource] = useState<MusicSource | null>(null);
+  const [musicVolume, setMusicVolume] = useState(0.2);
   const autoExportRef = useRef(false);
   const autoStartedRef = useRef(false);
   const wasGeneratingRef = useRef(false);
@@ -240,17 +244,25 @@ export default function EditorPage() {
     setIsZipping(false);
   }, [slides, presentationName]);
 
-  const downloadFullAudio = useCallback(() => {
+  const downloadFullAudio = useCallback(async () => {
     const blobs = slides.map((s) => s.audioBlob).filter(Boolean) as Blob[];
     if (blobs.length === 0) return;
-    const combined = new Blob(blobs, { type: 'audio/mpeg' });
-    const url = URL.createObjectURL(combined);
+    let outputBlob: Blob;
+    let ext: string;
+    if (musicSource) {
+      outputBlob = await mixVoiceWithMusic(blobs, musicSource, musicVolume);
+      ext = 'mp3';
+    } else {
+      outputBlob = new Blob(blobs, { type: 'audio/mpeg' });
+      ext = 'mp3';
+    }
+    const url = URL.createObjectURL(outputBlob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${presentationName}-narration-full.mp3`;
+    a.download = `${presentationName}-narration-full.${ext}`;
     a.click();
     URL.revokeObjectURL(url);
-  }, [slides, presentationName]);
+  }, [slides, presentationName, musicSource, musicVolume]);
 
   const exportPptx = useCallback(async () => {
     let pptxBuffer = await loadPptx();
@@ -430,22 +442,14 @@ export default function EditorPage() {
     }
   }, [presentationName, slides]);
 
-  const emailSession = useCallback(() => {
-    const url = shareUrl;
-    const subject = encodeURIComponent(`Narration: ${presentationName}`);
-    const body = url
-      ? encodeURIComponent(`Hi,\n\nHere are the narration scripts for "${presentationName}":\n${url}\n`)
-      : encodeURIComponent(
-          `Narration scripts for "${presentationName}":\n\n` +
-          slides.map((s, i) => `[${i + 1}] ${s.title}\n${s.script}`).join('\n\n')
-        );
-    window.open(`mailto:?subject=${subject}&body=${body}`);
-  }, [presentationName, shareUrl, slides]);
-
   const emailPackage = useCallback(async () => {
-    if (!slides.some((s) => s.audioBlob)) return;
     setIsEmailingPackage(true);
     setExportError(null);
+    if (!slides.some((s) => s.audioBlob)) {
+      setExportError('No audio found — please generate narration first, then try again.');
+      setIsEmailingPackage(false);
+      return;
+    }
     const safeName = presentationName.slice(0, 60).replace(/[^a-z0-9]/gi, '-').toLowerCase();
     try {
       const JSZip = (await import('jszip')).default;
@@ -478,19 +482,16 @@ export default function EditorPage() {
         }
       } catch { /* skip pptx — still deliver MP3s */ }
 
-      // 4. Upload
+      // 4. Upload directly to Vercel Blob (client-side, bypasses server payload limit)
       setEmailPackagePhase('Uploading…');
       const zipBlob = await zip.generateAsync({ type: 'blob' });
-      const fd = new FormData();
-      fd.append('file', zipBlob);
-      fd.append('name', presentationName);
-
-      const res = await fetch('/api/package-upload', { method: 'POST', body: fd });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({})) as { error?: string };
-        throw new Error(err.error ?? 'Upload failed');
-      }
-      const { url } = await res.json() as { url: string };
+      const { upload } = await import('@vercel/blob/client');
+      const blobResult = await upload(`packages/${safeName}-${Date.now()}.zip`, zipBlob, {
+        access: 'public',
+        handleUploadUrl: '/api/blob-upload',
+        contentType: 'application/zip',
+      });
+      const url = blobResult.url;
 
       // 5. Open email
       setEmailPackagePhase('Opening email…');
@@ -498,7 +499,7 @@ export default function EditorPage() {
       const body = encodeURIComponent(
         `Hi,\n\nHere is the narration package for "${presentationName}":\n\n${url}\n\nContains:\n• Combined MP3\n• Per-slide MP3s\n• Narrated PPTX\n\nDownload link expires in 30 days.\n`
       );
-      window.open(`mailto:?subject=${subject}&body=${body}`);
+      window.location.href = `mailto:?subject=${subject}&body=${body}`;
     } catch (err) {
       setExportError(err instanceof Error ? err.message : 'Email package failed');
     } finally {
@@ -633,10 +634,16 @@ export default function EditorPage() {
           <span className="text-ink-dim text-xs flex-shrink-0 hidden sm:block">or individually:</span>
 
           {/* Secondary: individual exports */}
+          <MusicMixer
+            value={musicSource}
+            volume={musicVolume}
+            onChange={setMusicSource}
+            onVolumeChange={setMusicVolume}
+          />
           <button
             onClick={downloadFullAudio}
             disabled={generatedCount === 0}
-            title="Combined MP3 — all slides as one audio file"
+            title={musicSource ? 'Download MP3 with background music' : 'Combined MP3 — all slides as one audio file'}
             className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-hover border border-surface-border hover:border-accent disabled:opacity-40 text-sm rounded-lg font-medium transition-all flex-shrink-0"
           >
             <Music2 className="w-3.5 h-3.5" />
@@ -682,16 +689,6 @@ export default function EditorPage() {
           >
             {isSharing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : shareCopied ? <Check className="w-3.5 h-3.5 text-green-400" /> : <Share2 className="w-3.5 h-3.5" />}
             <span className="hidden sm:inline">{shareCopied ? 'Copied!' : shareUrl ? 'Copy link' : 'Share'}</span>
-          </button>
-
-          {/* Email scripts */}
-          <button
-            onClick={emailSession}
-            title="Open email client with scripts/link"
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-hover border border-surface-border hover:border-accent text-sm rounded-lg font-medium transition-all flex-shrink-0"
-          >
-            <Mail className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Email Scripts</span>
           </button>
 
           {/* Email full audio package */}

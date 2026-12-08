@@ -37,7 +37,9 @@ export default function PronunciationEditor({ onClose }: { onClose: () => void }
         <div className="flex items-center justify-between px-5 py-4 border-b border-surface-border">
           <h2 className="text-ink font-semibold text-base">Pronunciation Dictionary</h2>
           <button
+            type="button"
             onClick={onClose}
+            aria-label="Close pronunciation editor"
             className="text-ink-muted hover:text-ink transition-colors"
           >
             <X className="w-5 h-5" />
@@ -61,7 +63,9 @@ export default function PronunciationEditor({ onClose }: { onClose: () => void }
                   <span>{replace}</span>
                 </span>
                 <button
+                  type="button"
                   onClick={() => handleDelete(find)}
+                  aria-label={`Delete pronunciation for "${find}"`}
                   className="text-ink-muted hover:text-red-400 transition-colors flex-shrink-0"
                 >
                   <Trash2 className="w-4 h-4" />
@@ -90,6 +94,7 @@ export default function PronunciationEditor({ onClose }: { onClose: () => void }
             />
           </div>
           <button
+            type="button"
             onClick={handleAdd}
             className="w-full flex items-center justify-center gap-2 bg-accent/15 hover:bg-accent/25 text-accent-light rounded-lg px-4 py-2 text-sm font-medium transition-colors"
           >

@@ -2,17 +2,18 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Mic2, BookOpen, FileText, Radio } from 'lucide-react';
+import { Mic2, BookOpen, FileText, Radio, Film } from 'lucide-react';
 
 const LINKS = [
   { href: '/',         label: 'Narrator',      icon: Mic2 },
   { href: '/reader',   label: 'Reader',         icon: BookOpen },
   { href: '/script',   label: 'Script',         icon: FileText },
   { href: '/podcast',  label: 'Podcast',        icon: Radio },
+  { href: '/studio',   label: 'Studio',         icon: Film },
 ];
 
 // Pages that have their own full header — don't show the global nav
-const NO_NAV = ['/editor'];
+const NO_NAV = ['/editor', '/reader', '/script', '/podcast', '/share', '/studio'];
 
 export default function GlobalNav() {
   const path = usePathname();

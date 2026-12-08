@@ -1,12 +1,32 @@
-export const runtime = 'edge';
+export const runtime = 'nodejs';
+export const maxDuration = 60;
 
 import { NextRequest, NextResponse } from 'next/server';
 
-// msedge-tts WebSocket connections consistently time out from Vercel cloud IPs — using Google TTS REST
-// OpenAI TTS used when OPENAI_API_KEY is set (higher quality, real voice variety)
+const NEURAL_TO_OPENAI: Record<string, string> = {
+  'en-US-JennyNeural':       'nova',
+  'en-US-ChristopherNeural': 'onyx',
+  'en-GB-SoniaNeural':       'shimmer',
+  'en-GB-RyanNeural':        'fable',
+  'en-AU-NatashaNeural':     'shimmer',
+  'en-AU-WilliamNeural':     'echo',
+  'en-NG-AbeoNeural':        'echo',
+  'en-NG-EzinneNeural':      'nova',
+  'en-GH-NanaNeural':        'nova',
+  'en-KE-AsiliaNeural':      'shimmer',
+  'en-KE-ChilembaNeural':    'alloy',
+  'en-ZA-LeahNeural':        'nova',
+  'en-ZA-LukeNeural':        'onyx',
+};
+
+const OPENAI_VOICES = new Set(['nova', 'shimmer', 'alloy', 'echo', 'onyx', 'fable']);
+
+function resolveOpenAIVoice(voice: string): string {
+  if (OPENAI_VOICES.has(voice)) return voice;
+  return NEURAL_TO_OPENAI[voice] ?? 'nova';
+}
+
 function voiceToLang(voice: string): string {
-  if (voice === 'echo' || voice === 'shimmer') return 'en-gb';
-  if (voice === 'fable') return 'en-au';
   if (voice.startsWith('en-AU')) return 'en-au';
   if (voice.startsWith('en-ZA')) return 'en-za';
   if (voice.startsWith('en-GB') || voice.startsWith('en-NG') || voice.startsWith('en-GH') || voice.startsWith('en-KE')) return 'en-gb';
@@ -30,7 +50,7 @@ function chunkText(text: string, max = 190): string[] {
   return chunks.length ? chunks : [''];
 }
 
-async function fetchChunk(text: string, lang: string): Promise<ArrayBuffer> {
+async function fetchGoogleChunk(text: string, lang: string): Promise<ArrayBuffer> {
   const url = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(text)}&tl=${lang}&client=tw-ob`;
   const r = await fetch(url, {
     headers: {
@@ -38,7 +58,7 @@ async function fetchChunk(text: string, lang: string): Promise<ArrayBuffer> {
       'Referer': 'https://translate.google.com/',
     },
   });
-  if (!r.ok) throw new Error(`TTS ${r.status}`);
+  if (!r.ok) throw new Error(`Google TTS ${r.status}`);
   return r.arrayBuffer();
 }
 
@@ -48,29 +68,6 @@ function concatBuffers(buffers: ArrayBuffer[]): Uint8Array {
   let offset = 0;
   for (const b of buffers) { out.set(new Uint8Array(b), offset); offset += b.byteLength; }
   return out;
-}
-
-const NEURAL_TO_OPENAI: Record<string, string> = {
-  'en-US-JennyNeural':        'nova',
-  'en-US-ChristopherNeural':  'onyx',
-  'en-GB-SoniaNeural':        'shimmer',
-  'en-GB-RyanNeural':         'fable',
-  'en-AU-NatashaNeural':      'shimmer',
-  'en-AU-WilliamNeural':      'echo',
-  'en-NG-AbeoNeural':         'echo',
-  'en-NG-EzinneNeural':       'nova',
-  'en-GH-NanaNeural':         'nova',
-  'en-KE-AsiliaNeural':       'shimmer',
-  'en-KE-ChilembaNeural':     'alloy',
-  'en-ZA-LeahNeural':         'nova',
-  'en-ZA-LukeNeural':         'onyx',
-};
-
-const OPENAI_VOICES = new Set(['nova', 'shimmer', 'alloy', 'echo', 'onyx', 'fable']);
-
-function resolveOpenAIVoice(voice: string): string {
-  if (OPENAI_VOICES.has(voice)) return voice;
-  return NEURAL_TO_OPENAI[voice] ?? 'nova';
 }
 
 export async function POST(req: NextRequest) {
@@ -83,17 +80,38 @@ export async function POST(req: NextRequest) {
     const res = await fetch('https://api.openai.com/v1/audio/speech', {
       method: 'POST',
       headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: 'tts-1', input: text.slice(0, 4096), voice: oaiVoice, speed: Math.min(Math.max(speed, 0.25), 4.0) }),
+      body: JSON.stringify({
+        model: 'tts-1',
+        input: text.slice(0, 4096),
+        voice: oaiVoice,
+        speed: Math.min(Math.max(speed, 0.25), 4.0),
+      }),
     });
-    if (!res.ok) return NextResponse.json({ error: 'OpenAI TTS failed' }, { status: 500 });
-    const buf = await res.arrayBuffer();
-    return new NextResponse(buf, { headers: { 'Content-Type': 'audio/mpeg', 'X-Engine': 'openai-hd' } });
+    if (res.ok) {
+      const buf = await res.arrayBuffer();
+      return new NextResponse(buf, { headers: { 'Content-Type': 'audio/mpeg', 'X-Engine': 'openai' } });
+    }
+    // Only fall through to Google on quota/rate-limit errors
+    let errBody: { error?: { code?: string } } = {};
+    try { errBody = JSON.parse(Buffer.from(await res.arrayBuffer()).toString()); } catch { /* ignore */ }
+    const code = errBody?.error?.code ?? '';
+    if (!['insufficient_quota', 'rate_limit_exceeded'].includes(code)) {
+      return NextResponse.json({ error: `TTS failed: ${code || res.status}` }, { status: 502 });
+    }
+    // quota/rate-limit — fall through to Google
   }
 
-  const lang = voiceToLang(voice);
-  const chunks = chunkText(text.slice(0, 4096));
-  const buffers: ArrayBuffer[] = [];
-  for (const c of chunks) buffers.push(await fetchChunk(c, lang));
-  const audio = concatBuffers(buffers);
-  return new NextResponse(audio.buffer as ArrayBuffer, { headers: { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store', 'X-Engine': 'google-tts' } });
+  // Fallback: Google Translate TTS
+  try {
+    const lang = voiceToLang(voice);
+    const chunks = chunkText(text.slice(0, 4096));
+    const buffers: ArrayBuffer[] = [];
+    for (const c of chunks) buffers.push(await fetchGoogleChunk(c, lang));
+    const audio = concatBuffers(buffers);
+    return new NextResponse(audio.buffer as ArrayBuffer, {
+      headers: { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store', 'X-Engine': 'google-tts' },
+    });
+  } catch (err) {
+    return NextResponse.json({ error: `TTS failed: ${err instanceof Error ? err.message : 'unknown'}` }, { status: 502 });
+  }
 }

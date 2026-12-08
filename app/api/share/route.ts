@@ -36,8 +36,8 @@ export async function POST(req: NextRequest) {
   `;
 
   const id = (rows[0] as { id: string }).id;
-  const host = req.headers.get('host') ?? 'localhost:3010';
-  const proto = req.headers.get('x-forwarded-proto') ?? 'http';
+  const host = req.headers.get('host') ?? process.env.NEXT_PUBLIC_BASE_URL ?? (() => { throw new Error('Cannot determine host for share URL'); })();
+  const proto = req.headers.get('x-forwarded-proto') ?? 'https';
   const url = `${proto}://${host}/share/${id}`;
 
   return NextResponse.json({ id, url });

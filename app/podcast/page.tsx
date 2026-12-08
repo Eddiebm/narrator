@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import {
   ArrowLeft, Upload, Mic2, Play, Pause, SkipBack, SkipForward,
   Loader2, ChevronDown, RefreshCw, Download, Plus, Trash2,
-  Share2, Rss,
+  Share2, Rss, Pencil, Check, X,
 } from 'lucide-react';
 import type { PodcastLine, Host } from '@/app/api/podcast-gen/route';
 import { applyDict, loadDict } from '@/lib/pronunciation';
@@ -72,6 +72,8 @@ export default function PodcastPage() {
   const [isSharing, setIsSharing] = useState(false);
   const [shareId, setShareId] = useState<string | null>(null);
   const [showCopied, setShowCopied] = useState(false);
+  const [editingIdx, setEditingIdx] = useState<number | null>(null);
+  const [editDraft, setEditDraft] = useState('');
 
   const currentIdxRef = useRef(0);
   useEffect(() => { currentIdxRef.current = currentIdx; }, [currentIdx]);
@@ -244,6 +246,7 @@ export default function PodcastPage() {
     setIsDownloading(true);
     setDownloadProgress({ current: 0, total: lines.length });
     try {
+      // Step 1 — fetch/cache every audio blob
       const blobs: Blob[] = [];
       for (let i = 0; i < lines.length; i++) {
         let blob = blobCacheRef.current.get(i);
@@ -265,6 +268,7 @@ export default function PodcastPage() {
         setDownloadProgress({ current: i + 1, total: lines.length });
       }
       if (!blobs.length) return;
+
       const combined = new Blob(blobs, { type: 'audio/mpeg' });
       const url = URL.createObjectURL(combined);
       const a = document.createElement('a');
@@ -292,7 +296,7 @@ export default function PodcastPage() {
           content: { lines, hosts },
         }),
       });
-      if (!shareRes.ok) return;
+      if (!shareRes.ok) { setError('Sharing unavailable — sharing is not configured.'); return; }
       const { id, url } = await shareRes.json() as { id: string; url: string };
       setShareId(id);
 
@@ -335,6 +339,29 @@ export default function PodcastPage() {
     }
   }, [lines, hosts, speed, deckName, isSharing]);
 
+  const startEdit = useCallback((i: number, text: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setEditingIdx(i);
+    setEditDraft(text);
+  }, []);
+
+  const commitEdit = useCallback(() => {
+    if (editingIdx === null) return;
+    const trimmed = editDraft.trim();
+    if (trimmed) {
+      setLines(prev => prev.map((l, i) => i === editingIdx ? { ...l, text: trimmed } : l));
+      // Invalidate cached audio for the edited line so it re-generates on next play
+      audioCacheRef.current.delete(editingIdx);
+      blobCacheRef.current.delete(editingIdx);
+    }
+    setEditingIdx(null);
+  }, [editingIdx, editDraft]);
+
+  const cancelEdit = useCallback(() => {
+    setEditingIdx(null);
+    setEditDraft('');
+  }, []);
+
   const hostColour = (name: string) => {
     const idx = hosts.findIndex(h => h.name === name);
     return AVATAR_COLOURS[idx % AVATAR_COLOURS.length];
@@ -357,7 +384,7 @@ export default function PodcastPage() {
     <div className="min-h-screen flex flex-col">
       <header className="sticky top-0 z-10 bg-surface/90 backdrop-blur border-b border-surface-border">
         <div className="max-w-3xl mx-auto px-4 h-14 flex items-center gap-4">
-          <button onClick={() => router.push('/')} className="text-ink-muted hover:text-ink transition-colors">
+          <button onClick={() => router.push('/')} aria-label="Go back" className="text-ink-muted hover:text-ink transition-colors">
             <ArrowLeft className="w-4 h-4" />
           </button>
           <div className="flex items-center gap-1.5 mr-auto">
@@ -405,7 +432,12 @@ export default function PodcastPage() {
         {/* Hosts */}
         <div className="bg-surface-card border border-surface-border rounded-2xl p-6 flex flex-col gap-4">
           <div className="flex items-center justify-between">
-            <h2 className="font-semibold text-ink">Podcast hosts</h2>
+            <div className="flex items-center gap-2">
+              <h2 className="font-semibold text-ink">Hosts</h2>
+              <span className="text-xs text-ink-dim bg-surface border border-surface-border rounded-full px-2 py-0.5">
+                {hosts.length === 1 ? 'Solo narration' : `${hosts.length}-person conversation`}
+              </span>
+            </div>
             {hosts.length < 4 && (
               <button
                 onClick={() => setHosts(h => [...h, {
@@ -433,8 +465,8 @@ export default function PodcastPage() {
                     className="flex-1 bg-transparent text-sm font-semibold text-ink focus:outline-none border-b border-transparent focus:border-accent transition-colors"
                     placeholder="Host name"
                   />
-                  {hosts.length > 2 && (
-                    <button onClick={() => setHosts(h => h.filter((_, j) => j !== i))} className="text-ink-dim hover:text-red-400 transition-colors">
+                  {hosts.length > 1 && (
+                    <button onClick={() => setHosts(h => h.filter((_, j) => j !== i))} aria-label={`Remove ${host.name}`} type="button" className="text-ink-dim hover:text-red-400 transition-colors">
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   )}
@@ -504,7 +536,7 @@ export default function PodcastPage() {
 
       <header className="sticky top-0 z-10 bg-surface/90 backdrop-blur border-b border-surface-border">
         <div className="max-w-3xl mx-auto px-4 h-14 flex items-center gap-4">
-          <button onClick={() => { audioRef.current?.pause(); setStep('setup'); }} className="text-ink-muted hover:text-ink transition-colors">
+          <button onClick={() => { audioRef.current?.pause(); setStep('setup'); }} aria-label="Back to setup" className="text-ink-muted hover:text-ink transition-colors">
             <ArrowLeft className="w-4 h-4" />
           </button>
           <div className="flex items-center gap-1.5 mr-auto">
@@ -512,7 +544,7 @@ export default function PodcastPage() {
             <span className="font-medium text-sm truncate max-w-[180px]">{deckName || 'Podcast'}</span>
           </div>
           <button
-            onClick={() => { audioRef.current?.pause(); setLines([]); audioCacheRef.current.clear(); setStep('setup'); }}
+            onClick={() => { audioRef.current?.pause(); setLines([]); audioCacheRef.current.clear(); blobCacheRef.current.clear(); setStep('setup'); }}
             className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-card border border-surface-border hover:border-accent text-sm rounded-lg font-medium transition-all"
           >
             <RefreshCw className="w-3.5 h-3.5" />
@@ -528,12 +560,12 @@ export default function PodcastPage() {
           <button
             onClick={downloadAudio}
             disabled={isDownloading}
-            title={isDownloading ? `Rendering… ${downloadProgress.current}/${downloadProgress.total}` : 'Download episode as MP3'}
+            title={isDownloading ? `Rendering… ${downloadProgress.current}/${downloadProgress.total}` : 'Download episode as a single MP3'}
             className="flex items-center gap-1.5 px-3 py-1.5 bg-accent hover:bg-accent/90 disabled:opacity-60 text-white text-sm rounded-lg font-medium transition-all"
           >
             {isDownloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
             <span className="hidden sm:inline">
-              {isDownloading ? `${downloadProgress.current}/${downloadProgress.total}` : 'MP3'}
+              {isDownloading ? `${downloadProgress.current}/${downloadProgress.total}` : 'Download'}
             </span>
           </button>
 
@@ -568,38 +600,139 @@ export default function PodcastPage() {
         </div>
       </header>
 
-      {/* Conversation */}
+      {/* Conversation / Narration */}
       <main className="flex-1 max-w-3xl mx-auto w-full px-4 py-6 pb-32 flex flex-col gap-3">
-        {lines.map((line, i) => {
-          const isActive = i === currentIdx;
-          const colour = hostColour(line.speaker);
-          const isLeft = hosts.findIndex(h => h.name === line.speaker) % 2 === 0;
-
-          return (
-            <div
-              key={i}
-              ref={(el) => { lineRefs.current[i] = el; }}
-              onClick={() => playFrom(i)}
-              className={`flex gap-3 cursor-pointer ${isLeft ? '' : 'flex-row-reverse'}`}
-            >
-              <div className={`w-8 h-8 rounded-full ${colour} flex items-center justify-center text-white text-xs font-bold flex-shrink-0 mt-1`}>
-                {line.speaker.slice(0, 1).toUpperCase()}
-              </div>
-              <div className={`max-w-[80%] flex flex-col gap-1 ${isLeft ? '' : 'items-end'}`}>
-                <span className="text-xs text-ink-dim font-medium px-1">{line.speaker}</span>
-                <div className={`rounded-2xl px-4 py-3 text-sm leading-relaxed transition-all ${
-                  isLeft ? 'rounded-tl-sm' : 'rounded-tr-sm'
-                } ${
-                  isActive
-                    ? 'bg-accent text-white shadow-lg'
-                    : 'bg-surface-card border border-surface-border text-ink hover:border-accent/50'
-                }`}>
-                  {line.text}
+        {hosts.length === 1
+          ? lines.map((line, i) => {
+              const isActive = i === currentIdx;
+              const isEditing = editingIdx === i;
+              return (
+                <div
+                  key={i}
+                  ref={(el) => { lineRefs.current[i] = el; }}
+                  className="group relative"
+                >
+                  {isEditing ? (
+                    <div className="flex flex-col gap-2">
+                      <textarea
+                        autoFocus
+                        value={editDraft}
+                        onChange={e => setEditDraft(e.target.value)}
+                        onKeyDown={e => {
+                          if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); commitEdit(); }
+                          if (e.key === 'Escape') cancelEdit();
+                        }}
+                        rows={4}
+                        className="w-full bg-surface border border-accent/60 rounded-xl px-5 py-4 text-base text-ink leading-relaxed resize-none focus:outline-none focus:border-accent"
+                      />
+                      <div className="flex gap-2 justify-end">
+                        <button type="button" onClick={cancelEdit} className="flex items-center gap-1.5 px-3 py-1.5 text-xs text-ink-muted hover:text-ink border border-surface-border rounded-lg transition-colors">
+                          <X className="w-3 h-3" /> Cancel
+                        </button>
+                        <button type="button" onClick={commitEdit} className="flex items-center gap-1.5 px-3 py-1.5 text-xs text-white bg-accent hover:bg-accent/90 rounded-lg transition-colors">
+                          <Check className="w-3 h-3" /> Save
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <p
+                      onClick={() => playFrom(i)}
+                      className={`text-base leading-relaxed rounded-xl px-5 py-4 cursor-pointer transition-all pr-12 ${
+                        isActive
+                          ? 'bg-accent/15 border border-accent/40 text-ink'
+                          : 'text-ink-muted hover:text-ink hover:bg-surface-hover'
+                      }`}
+                    >
+                      {line.text}
+                      <button
+                        type="button"
+                        onClick={e => startEdit(i, line.text, e)}
+                        aria-label="Edit line"
+                        className="absolute right-3 top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 p-1.5 rounded-md text-ink-dim hover:text-ink hover:bg-surface-card transition-all"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                    </p>
+                  )}
                 </div>
-              </div>
-            </div>
-          );
-        })}
+              );
+            })
+          : lines.map((line, i) => {
+              const isActive = i === currentIdx;
+              const isEditing = editingIdx === i;
+              const colour = hostColour(line.speaker);
+              const isLeft = hosts.findIndex(h => h.name === line.speaker) % 2 === 0;
+
+              return (
+                <div
+                  key={i}
+                  ref={(el) => { lineRefs.current[i] = el; }}
+                  className="group"
+                >
+                  {isEditing ? (
+                    <div className={`flex gap-3 ${isLeft ? '' : 'flex-row-reverse'}`}>
+                      <div className={`w-8 h-8 rounded-full ${colour} flex items-center justify-center text-white text-xs font-bold flex-shrink-0 mt-1`}>
+                        {line.speaker.slice(0, 1).toUpperCase()}
+                      </div>
+                      <div className={`flex-1 flex flex-col gap-2 ${isLeft ? '' : 'items-end'}`}>
+                        <span className="text-xs text-ink-dim font-medium px-1">{line.speaker}</span>
+                        <textarea
+                          autoFocus
+                          value={editDraft}
+                          onChange={e => setEditDraft(e.target.value)}
+                          onKeyDown={e => {
+                            if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); commitEdit(); }
+                            if (e.key === 'Escape') cancelEdit();
+                          }}
+                          rows={3}
+                          className="w-full bg-surface border border-accent/60 rounded-2xl px-4 py-3 text-sm text-ink leading-relaxed resize-none focus:outline-none focus:border-accent"
+                        />
+                        <div className="flex gap-2 justify-end">
+                          <button type="button" onClick={cancelEdit} className="flex items-center gap-1.5 px-3 py-1.5 text-xs text-ink-muted hover:text-ink border border-surface-border rounded-lg transition-colors">
+                            <X className="w-3 h-3" /> Cancel
+                          </button>
+                          <button type="button" onClick={commitEdit} className="flex items-center gap-1.5 px-3 py-1.5 text-xs text-white bg-accent hover:bg-accent/90 rounded-lg transition-colors">
+                            <Check className="w-3 h-3" /> Save
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div
+                      onClick={() => playFrom(i)}
+                      className={`flex gap-3 cursor-pointer relative ${isLeft ? '' : 'flex-row-reverse'}`}
+                    >
+                      <div className={`w-8 h-8 rounded-full ${colour} flex items-center justify-center text-white text-xs font-bold flex-shrink-0 mt-1`}>
+                        {line.speaker.slice(0, 1).toUpperCase()}
+                      </div>
+                      <div className={`max-w-[80%] flex flex-col gap-1 ${isLeft ? '' : 'items-end'}`}>
+                        <div className={`flex items-center gap-1.5 px-1 ${isLeft ? '' : 'flex-row-reverse'}`}>
+                          <span className="text-xs text-ink-dim font-medium">{line.speaker}</span>
+                          <button
+                            type="button"
+                            onClick={e => startEdit(i, line.text, e)}
+                            aria-label="Edit line"
+                            className="opacity-0 group-hover:opacity-100 p-1 rounded text-ink-dim hover:text-ink transition-all"
+                          >
+                            <Pencil className="w-3 h-3" />
+                          </button>
+                        </div>
+                        <div className={`rounded-2xl px-4 py-3 text-sm leading-relaxed transition-all ${
+                          isLeft ? 'rounded-tl-sm' : 'rounded-tr-sm'
+                        } ${
+                          isActive
+                            ? 'bg-accent text-white shadow-lg'
+                            : 'bg-surface-card border border-surface-border text-ink hover:border-accent/50'
+                        }`}>
+                          {line.text}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })
+        }
 
         {chapters.length > 0 && (
           <details className="mt-4 mb-4">
@@ -630,6 +763,7 @@ export default function PodcastPage() {
           <div className="flex items-center gap-3 mx-auto">
             <button
               onClick={() => playFrom(Math.max(currentIdx - 1, 0))}
+              aria-label="Skip back"
               className="w-10 h-10 rounded-full bg-surface-card border border-surface-border hover:border-accent flex items-center justify-center transition-all"
             >
               <SkipBack className="w-4 h-4" />
@@ -638,6 +772,7 @@ export default function PodcastPage() {
             <button
               onClick={togglePlay}
               disabled={isLoading}
+              aria-label={isPlaying ? 'Pause' : 'Play'}
               className="w-14 h-14 rounded-full bg-accent hover:bg-accent/90 disabled:opacity-50 flex items-center justify-center transition-all shadow-lg"
             >
               {isLoading ? <Loader2 className="w-6 h-6 text-white animate-spin" />
@@ -647,6 +782,7 @@ export default function PodcastPage() {
 
             <button
               onClick={() => playFrom(currentIdx + 1)}
+              aria-label="Skip forward"
               className="w-10 h-10 rounded-full bg-surface-card border border-surface-border hover:border-accent flex items-center justify-center transition-all"
             >
               <SkipForward className="w-4 h-4" />
@@ -657,7 +793,7 @@ export default function PodcastPage() {
             <div className="relative">
               <select
                 value={speed}
-                onChange={(e) => { setSpeed(parseFloat(e.target.value)); audioCacheRef.current.clear(); }}
+                onChange={(e) => { setSpeed(parseFloat(e.target.value)); audioCacheRef.current.clear(); blobCacheRef.current.clear(); }}
                 className="appearance-none bg-surface-card border border-surface-border text-xs text-ink rounded-lg pl-2 pr-5 py-1.5 focus:outline-none focus:border-accent cursor-pointer"
               >
                 {[0.75, 0.9, 1.0, 1.1, 1.25].map(s => <option key={s} value={s}>{s}×</option>)}

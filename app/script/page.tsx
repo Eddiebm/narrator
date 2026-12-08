@@ -8,6 +8,9 @@ import {
   Share2, Mail, Check,
 } from 'lucide-react';
 import { applyDict, loadDict } from '@/lib/pronunciation';
+import { TONES, getToneById, type Tone } from '@/lib/tones';
+import MusicMixer from '@/components/MusicMixer';
+import { mixVoiceWithMusic, type MusicSource } from '@/lib/audioMix';
 
 // ─── Voice pool ────────────────────────────────────────────────────────────
 const VOICE_POOL = [
@@ -25,7 +28,7 @@ const VOICE_POOL = [
   { id: 'en-ZA-LeahNeural',        name: 'Leah',        region: 'S. African Female' },
 ];
 
-const DEFAULT_NARRATOR = 'en-GB-SoniaNeural';
+const DEFAULT_NARRATOR = 'en-US-JennyNeural';
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 type Mode = 'multi' | 'teleprompter' | 'reader';
@@ -34,6 +37,8 @@ interface ScriptLine {
   type: 'character' | 'dialogue' | 'direction' | 'plain';
   character?: string;
   text: string;
+  toneOverride?: string;
+  voiceOverride?: string;
 }
 
 // ─── Script parser ──────────────────────────────────────────────────────────
@@ -147,6 +152,7 @@ export default function ScriptPage() {
   const [characters, setCharacters] = useState<string[]>([]);
   const [voiceMap, setVoiceMap] = useState<Record<string, string>>({});
   const [narratorVoice, setNarratorVoice] = useState(DEFAULT_NARRATOR);
+  const [tone, setTone] = useState<Tone>(TONES[0]!);
   const [showPaste, setShowPaste] = useState(false);
   const [pasteText, setPasteText] = useState('');
   const [isExtracting, setIsExtracting] = useState(false);
@@ -161,6 +167,8 @@ export default function ScriptPage() {
   const [fileName, setFileName] = useState('');
   const [isDownloadingMp3, setIsDownloadingMp3] = useState(false);
   const [isDownloadingMp4, setIsDownloadingMp4] = useState(false);
+  const [musicSource, setMusicSource] = useState<MusicSource | null>(null);
+  const [musicVolume, setMusicVolume] = useState(0.2);
   const [exportProgress, setExportProgress] = useState({ current: 0, total: 0 });
   const [isSharing, setIsSharing] = useState(false);
   const [shareUrl, setShareUrl] = useState<string | null>(null);
@@ -259,7 +267,13 @@ export default function ScriptPage() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ text: applyDict(line.text, loadDict()), voice: resolveVoice(line), speed }),
         });
-        if (res.ok) { blob = await res.blob(); blobCacheRef.current.set(cacheKey, blob); }
+        if (res.ok) {
+          blob = await res.blob();
+          blobCacheRef.current.set(cacheKey, blob);
+        } else {
+          const body = await res.json().catch(() => ({})) as { error?: string };
+          throw new Error(body.error ?? `TTS ${res.status}`);
+        }
       }
       if (blob) result.push({ line, blob });
       onProgress(j + 1, items.length);
@@ -273,15 +287,28 @@ export default function ScriptPage() {
     setIsDownloadingMp3(true);
     setExportProgress({ current: 0, total: speakableLines().length });
     try {
+      setError(null);
       const rendered = await renderAllBlobs((c, t) => setExportProgress({ current: c, total: t }));
-      if (!rendered.length) return;
-      const combined = new Blob(rendered.map(r => r.blob), { type: 'audio/mpeg' });
-      const url = URL.createObjectURL(combined);
+      if (!rendered.length) { setError('Audio generation failed — check your API key or try again.'); return; }
+      const voiceBlobs = rendered.map(r => r.blob);
+      const baseName = fileName.replace(/\.[^.]+$/, '') || 'script';
+      let outputBlob: Blob;
+      let ext: string;
+      if (musicSource) {
+        outputBlob = await mixVoiceWithMusic(voiceBlobs, musicSource, musicVolume);
+        ext = 'mp3';
+      } else {
+        outputBlob = new Blob(voiceBlobs, { type: 'audio/mpeg' });
+        ext = 'mp3';
+      }
+      const url = URL.createObjectURL(outputBlob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${(fileName.replace(/\.[^.]+$/, '') || 'script')}.mp3`;
+      a.download = `${baseName}.${ext}`;
       a.click();
       URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'MP3 export failed');
     } finally { setIsDownloadingMp3(false); setExportProgress({ current: 0, total: 0 }); }
   }, [lines, fileName, isDownloadingMp3, isDownloadingMp4, speakableLines, renderAllBlobs]);
 
@@ -523,115 +550,124 @@ export default function ScriptPage() {
 
       {/* Header */}
       <header className="sticky top-0 z-10 bg-surface/90 backdrop-blur border-b border-surface-border">
-        <div className="max-w-4xl mx-auto px-4 h-14 flex items-center gap-3 overflow-x-auto scrollbar-none">
+        <div className="max-w-4xl mx-auto px-4 h-14 flex items-center gap-2">
+
+          {/* Left: back + title (fixed) */}
           <button onClick={() => router.push('/')} className="text-ink-muted hover:text-ink transition-colors flex-shrink-0">
             <ArrowLeft className="w-4 h-4" />
           </button>
-
-          <div className="flex items-center gap-1.5 mr-auto flex-shrink-0">
+          <div className="flex items-center gap-1.5 flex-shrink-0">
             <Mic className="w-4 h-4 text-accent-light" />
-            <span className="font-medium text-sm truncate max-w-[140px]">{fileName || 'Script Reader'}</span>
+            <span className="font-medium text-sm truncate max-w-[110px]">{fileName || 'Script Reader'}</span>
           </div>
 
-          {/* Mode tabs */}
-          {hasContent && (
-            <div className="flex items-center gap-1 bg-surface-card border border-surface-border rounded-lg p-1 flex-shrink-0">
-              {([
-                { id: 'multi', icon: Users, label: 'Characters' },
-                { id: 'teleprompter', icon: Tv, label: 'Teleprompter' },
-                { id: 'reader', icon: BookOpen, label: 'Reader' },
-              ] as const).map(({ id, icon: Icon, label }) => (
-                <button
-                  key={id}
-                  onClick={() => setMode(id)}
-                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium transition-all ${
-                    mode === id ? 'bg-accent text-white' : 'text-ink-muted hover:text-ink'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">{label}</span>
-                </button>
-              ))}
-            </div>
-          )}
-
-          {/* Narrator voice picker */}
-          {hasContent && (
-            <div className="relative flex-shrink-0">
-              <select
-                value={narratorVoice}
-                onChange={(e) => { setNarratorVoice(e.target.value); audioCacheRef.current.clear(); blobCacheRef.current.clear(); }}
-                title="Narrator / reader voice"
-                className="appearance-none bg-surface-card border border-surface-border text-xs text-ink rounded-lg pl-2 pr-6 py-1.5 focus:outline-none focus:border-accent cursor-pointer"
-              >
-                {VOICE_POOL.map(v => (
-                  <option key={v.id} value={v.id}>{v.name} · {v.region}</option>
+          {/* Middle: optional controls (scrollable) */}
+          <div className="flex items-center gap-2 overflow-x-auto scrollbar-none flex-1 min-w-0 px-1">
+            {hasContent && (
+              <div className="flex items-center gap-1 bg-surface-card border border-surface-border rounded-lg p-1 flex-shrink-0">
+                {([
+                  { id: 'multi', icon: Users, label: 'Characters' },
+                  { id: 'teleprompter', icon: Tv, label: 'Teleprompter' },
+                  { id: 'reader', icon: BookOpen, label: 'Reader' },
+                ] as const).map(({ id, icon: Icon, label }) => (
+                  <button
+                    key={id}
+                    onClick={() => setMode(id)}
+                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium transition-all ${
+                      mode === id ? 'bg-accent text-white' : 'text-ink-muted hover:text-ink'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">{label}</span>
+                  </button>
                 ))}
-              </select>
-              <ChevronDown className="absolute right-1.5 top-1/2 -translate-y-1/2 w-3 h-3 text-ink-muted pointer-events-none" />
-            </div>
-          )}
+              </div>
+            )}
+            {hasContent && (
+              <div className="relative flex-shrink-0">
+                <select
+                  value={tone.id}
+                  onChange={(e) => { setTone(getToneById(e.target.value)); }}
+                  title="Narration tone / delivery style"
+                  className="appearance-none bg-surface-card border border-surface-border text-xs text-ink rounded-lg pl-2 pr-6 py-1.5 focus:outline-none focus:border-accent cursor-pointer"
+                >
+                  {TONES.map(t => (
+                    <option key={t.id} value={t.id}>{t.label} · {t.description}</option>
+                  ))}
+                </select>
+                <ChevronDown className="absolute right-1.5 top-1/2 -translate-y-1/2 w-3 h-3 text-ink-muted pointer-events-none" />
+              </div>
+            )}
+            {hasContent && (
+              <div className="relative flex-shrink-0">
+                <select
+                  value={narratorVoice}
+                  onChange={(e) => { setNarratorVoice(e.target.value); audioCacheRef.current.clear(); blobCacheRef.current.clear(); }}
+                  title="Narrator / reader voice"
+                  className="appearance-none bg-surface-card border border-surface-border text-xs text-ink rounded-lg pl-2 pr-6 py-1.5 focus:outline-none focus:border-accent cursor-pointer"
+                >
+                  {VOICE_POOL.map(v => (
+                    <option key={v.id} value={v.id}>{v.name} · {v.region}</option>
+                  ))}
+                </select>
+                <ChevronDown className="absolute right-1.5 top-1/2 -translate-y-1/2 w-3 h-3 text-ink-muted pointer-events-none" />
+              </div>
+            )}
+            <button onClick={() => { loadContent('', ''); setShowPaste(true); }}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-card border border-surface-border hover:border-accent text-sm rounded-lg font-medium transition-all flex-shrink-0">
+              <ClipboardPaste className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Paste</span>
+            </button>
+            <button onClick={() => fileInputRef.current?.click()}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-card border border-surface-border hover:border-accent text-sm rounded-lg font-medium transition-all flex-shrink-0">
+              <Upload className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{hasContent ? 'New file' : 'Upload'}</span>
+            </button>
+            <input ref={fileInputRef} type="file" accept=".pptx,.pdf,.docx,.txt,.fdx" className="hidden"
+              onChange={(e) => { const f = e.target.files?.[0]; if (f) handleFile(f); e.target.value = ''; }} />
+          </div>
 
-          <button onClick={() => { loadContent('', ''); setShowPaste(true); }}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-card border border-surface-border hover:border-accent text-sm rounded-lg font-medium transition-all flex-shrink-0">
-            <ClipboardPaste className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Paste</span>
-          </button>
-          <button onClick={() => fileInputRef.current?.click()}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-card border border-surface-border hover:border-accent text-sm rounded-lg font-medium transition-all flex-shrink-0">
-            <Upload className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">{hasContent ? 'New file' : 'Upload'}</span>
-          </button>
-          <input ref={fileInputRef} type="file" accept=".pptx,.pdf,.docx,.txt,.fdx" className="hidden"
-            onChange={(e) => { const f = e.target.files?.[0]; if (f) handleFile(f); e.target.value = ''; }} />
-
-          {/* Download + Share buttons */}
-          {hasContent && mode !== 'teleprompter' && (
-            <>
+          {/* Right: download + share (always visible) */}
+          {hasContent && (
+            <div className="flex items-center gap-2 flex-shrink-0">
               <button
                 onClick={downloadMp3}
                 disabled={isExporting}
                 title={isDownloadingMp3 ? `Rendering audio… ${exportProgress.current}/${exportProgress.total}` : 'Download full reading as MP3'}
-                className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-card border border-surface-border hover:border-accent disabled:opacity-50 text-sm rounded-lg font-medium transition-all flex-shrink-0"
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-accent hover:bg-accent/90 disabled:opacity-50 text-white text-sm rounded-lg font-medium transition-all"
               >
-                {isDownloadingMp3 ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Music2 className="w-3.5 h-3.5" />}
-                <span className="hidden sm:inline">
-                  {isDownloadingMp3 ? `${exportProgress.current}/${exportProgress.total}` : 'MP3'}
-                </span>
+                {isDownloadingMp3 ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                <span>{isDownloadingMp3 ? `${exportProgress.current}/${exportProgress.total}` : 'MP3'}</span>
               </button>
               <button
                 onClick={downloadMp4}
                 disabled={isExporting}
                 title={isDownloadingMp4 ? `Rendering video… ${exportProgress.current}/${exportProgress.total}` : 'Download full reading as MP4 video'}
-                className="flex items-center gap-1.5 px-3 py-1.5 bg-accent hover:bg-accent/90 disabled:opacity-50 text-white text-sm rounded-lg font-medium transition-all flex-shrink-0"
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-accent hover:bg-accent/90 disabled:opacity-50 text-white text-sm rounded-lg font-medium transition-all"
               >
                 {isDownloadingMp4 ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Video className="w-3.5 h-3.5" />}
-                <span className="hidden sm:inline">
-                  {isDownloadingMp4 ? `${exportProgress.current}/${exportProgress.total}` : 'MP4'}
-                </span>
+                <span className="hidden sm:inline">{isDownloadingMp4 ? `${exportProgress.current}/${exportProgress.total}` : 'MP4'}</span>
               </button>
-              {/* Share */}
               <button
                 onClick={shareUrl
                   ? async () => { await navigator.clipboard.writeText(shareUrl); setShareCopied(true); setTimeout(() => setShareCopied(false), 3000); }
                   : shareReading}
                 disabled={isSharing}
-                title={shareUrl ? 'Copy link again' : 'Create shareable link — recipient can listen with TTS'}
-                className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-card border border-surface-border hover:border-accent disabled:opacity-50 text-sm rounded-lg font-medium transition-all flex-shrink-0"
+                title={shareUrl ? 'Copy link again' : 'Create shareable link'}
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-card border border-surface-border hover:border-accent disabled:opacity-50 text-sm rounded-lg font-medium transition-all"
               >
                 {isSharing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : shareCopied ? <Check className="w-3.5 h-3.5 text-green-400" /> : <Share2 className="w-3.5 h-3.5" />}
                 <span className="hidden sm:inline">{shareCopied ? 'Copied!' : shareUrl ? 'Copy link' : 'Share'}</span>
               </button>
-              {/* Email */}
               <button
                 onClick={emailReading}
                 title="Open email with script / share link"
-                className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-card border border-surface-border hover:border-accent text-sm rounded-lg font-medium transition-all flex-shrink-0"
+                className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 bg-surface-card border border-surface-border hover:border-accent text-sm rounded-lg font-medium transition-all"
               >
                 <Mail className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Email</span>
               </button>
-            </>
+            </div>
           )}
         </div>
       </header>
@@ -815,11 +851,13 @@ export default function ScriptPage() {
       {/* ── PLAYBACK BAR ── */}
       {hasContent && mode !== 'teleprompter' && (
         <div className="fixed bottom-0 left-0 right-0 bg-surface/95 backdrop-blur border-t border-surface-border">
-          <div className="max-w-4xl mx-auto px-4 py-4 flex items-center gap-4">
-            <span className="text-xs text-ink-muted w-24 hidden sm:block">
-              {currentLineIdx + 1} / {lines.filter(l => l.type !== 'character').length} lines
-            </span>
-            <div className="flex items-center gap-3 mx-auto">
+          <div className="max-w-4xl mx-auto px-4 py-3 flex items-center">
+            <div className="flex-1 flex items-center gap-2">
+              <span className="text-xs text-ink-muted hidden sm:block">
+                {currentLineIdx + 1} / {lines.filter(l => l.type !== 'character').length} lines
+              </span>
+            </div>
+            <div className="flex items-center gap-3">
               <button onClick={() => playLineFrom(Math.max(currentLineIdx - 1, 0))}
                 className="w-10 h-10 rounded-full bg-surface-card border border-surface-border hover:border-accent flex items-center justify-center transition-all">
                 <SkipBack className="w-4 h-4" />
@@ -835,14 +873,29 @@ export default function ScriptPage() {
                 <SkipForward className="w-4 h-4" />
               </button>
             </div>
-            <div className="w-24 hidden sm:flex items-center gap-1">
-              <div className="relative">
+            <div className="flex-1 flex items-center gap-2 justify-end">
+              <div className="relative hidden sm:block">
                 <select value={speed} onChange={(e) => { setSpeed(parseFloat(e.target.value)); audioCacheRef.current.clear(); blobCacheRef.current.clear(); }}
                   className="appearance-none bg-surface-card border border-surface-border text-xs text-ink rounded-lg pl-2 pr-5 py-1.5 focus:outline-none focus:border-accent cursor-pointer">
                   {[0.75, 0.9, 1.0, 1.1, 1.25].map(s => <option key={s} value={s}>{s}×</option>)}
                 </select>
                 <ChevronDown className="absolute right-1 top-1/2 -translate-y-1/2 w-3 h-3 text-ink-muted pointer-events-none" />
               </div>
+              <MusicMixer
+                value={musicSource}
+                volume={musicVolume}
+                onChange={setMusicSource}
+                onVolumeChange={setMusicVolume}
+              />
+              <button
+                onClick={downloadMp3}
+                disabled={isExporting}
+                title={musicSource ? 'Download MP3 with background music' : 'Download MP3'}
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-accent hover:bg-accent/90 disabled:opacity-50 text-white text-sm rounded-lg font-medium transition-all"
+              >
+                {isDownloadingMp3 ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                <span>{isDownloadingMp3 ? `${exportProgress.current}/${exportProgress.total}` : 'MP3'}</span>
+              </button>
             </div>
           </div>
         </div>

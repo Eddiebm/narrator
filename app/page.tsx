@@ -3,7 +3,7 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { Mic2, Upload, FileText, Sparkles, CheckCircle2, Loader2, BookOpen, Info, Clock, Trash2, Music2, Package } from 'lucide-react';
+import { Mic2, Upload, FileText, Sparkles, CheckCircle2, Loader2, BookOpen, Info, Clock, Trash2, Music2, Package, ClipboardPaste } from 'lucide-react';
 import type { ParsedSlide, PresentationStyle, NarratorSession } from '@/lib/types';
 import { STYLES } from '@/lib/types';
 import { MODELS } from '@/lib/models';
@@ -28,6 +28,25 @@ export default function UploadPage() {
   useEffect(() => {
     listSessions().then(setSavedSessions).catch(() => {});
   }, []);
+
+  const generateScript = useCallback(async (slide: ParsedSlide): Promise<string> => {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      if (attempt > 0) await new Promise((r) => setTimeout(r, attempt * 10000));
+      const res = await fetch('/api/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ slide, style }),
+      });
+      if (res.status === 429) continue;
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error || `HTTP ${res.status}`);
+      }
+      const { script } = await res.json();
+      return script ?? '';
+    }
+    throw new Error('Rate limited after retries — please wait a moment and try again.');
+  }, [style]);
 
   const processFile = useCallback(
     async (file: File) => {
@@ -114,21 +133,16 @@ export default function UploadPage() {
       const allScripts: string[] = [];
 
       for (let i = 0; i < slides.length; i++) {
-        const genRes = await fetch('/api/generate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ slide: slides[i], style }),
-        });
-        if (!genRes.ok) {
-          const body = await genRes.json().catch(() => ({}));
-          setError(`Script generation failed: ${body.error || genRes.status}`);
+        try {
+          const script = await generateScript(slides[i]);
+          allScripts.push(script);
+        } catch (err) {
+          setError(`Script generation failed: ${err instanceof Error ? err.message : String(err)}`);
           setStep('idle');
           return;
         }
-        const { script } = await genRes.json();
-        allScripts.push(script ?? '');
         setProgress({ current: i + 1, total: slides.length });
-        if (i < slides.length - 1) await new Promise((r) => setTimeout(r, 2000));
+        if (i < slides.length - 1) await new Promise((r) => setTimeout(r, 3000));
       }
 
       // 3. Save session and redirect
@@ -149,7 +163,7 @@ export default function UploadPage() {
         setStep('idle');
       }
     },
-    [style, router]
+    [generateScript, style, router]
   );
 
   const handleDrop = useCallback(
@@ -201,6 +215,47 @@ export default function UploadPage() {
     }
   }, []);
 
+  const [inputMode, setInputMode] = useState<'file' | 'paste'>('file');
+  const [pasteText, setPasteText] = useState('');
+  const [pasteName, setPasteName] = useState('');
+
+  const processText = useCallback(async (text: string, name: string) => {
+    const paragraphs = text
+      .split(/\n{2,}|\r\n{2,}/)
+      .map((p) => p.replace(/\n/g, ' ').trim())
+      .filter((p) => p.length > 10);
+    if (!paragraphs.length) {
+      setError('No readable paragraphs found. Separate sections with a blank line.');
+      return;
+    }
+    setError(null);
+    setStep('generating');
+    const slides: ParsedSlide[] = paragraphs.map((p, i) => ({
+      index: i,
+      title: p.slice(0, 60) + (p.length > 60 ? '…' : ''),
+      body: [p],
+      notes: '',
+    }));
+    try {
+      // Use pasted paragraphs directly as scripts — no AI rewriting
+      const allScripts: string[] = slides.map((s) => s.body[0] ?? '');
+      const session: NarratorSession = {
+        name: name || 'Pasted text',
+        style,
+        slides,
+        scripts: allScripts,
+        createdAt: Date.now(),
+      };
+      localStorage.setItem('narrator-session', JSON.stringify(session));
+      saveSession(session).then(() => listSessions().then(setSavedSessions)).catch(() => {});
+      setStep('done');
+      setTimeout(() => router.push('/editor?autoExport=1'), 600);
+    } catch (err) {
+      setError(`Something went wrong: ${err instanceof Error ? err.message : 'Unknown error'}`);
+      setStep('idle');
+    }
+  }, [generateScript, style, router]);
+
   const isProcessing = step !== 'idle';
 
   return (
@@ -249,36 +304,82 @@ export default function UploadPage() {
         </div>
       )}
 
-      {/* Drop zone / Progress */}
+      {/* Drop zone / Paste / Progress */}
       {!isProcessing ? (
-        <div
-          onDragOver={(e) => {
-            e.preventDefault();
-            setIsDragging(true);
-          }}
-          onDragLeave={() => setIsDragging(false)}
-          onDrop={handleDrop}
-          onClick={() => fileInputRef.current?.click()}
-          className={`w-full max-w-lg border-2 border-dashed rounded-2xl p-14 flex flex-col items-center gap-4 cursor-pointer transition-all ${
-            isDragging
-              ? 'border-accent bg-accent-dim'
-              : 'border-surface-border hover:border-accent/50 hover:bg-surface-hover'
-          }`}
-        >
-          <div className="w-14 h-14 rounded-xl bg-surface-card border border-surface-border flex items-center justify-center">
-            <Upload className="w-7 h-7 text-ink-muted" />
+        <div className="w-full max-w-lg">
+          {/* Mode tabs */}
+          <div className="flex rounded-xl overflow-hidden border border-surface-border mb-3 bg-surface-card">
+            <button
+              onClick={() => setInputMode('file')}
+              className={`flex-1 flex items-center justify-center gap-2 py-2.5 text-sm font-medium transition-all ${
+                inputMode === 'file'
+                  ? 'bg-accent text-white'
+                  : 'text-ink-muted hover:text-ink hover:bg-surface-hover'
+              }`}
+            >
+              <Upload className="w-3.5 h-3.5" />
+              Upload file
+            </button>
+            <button
+              onClick={() => setInputMode('paste')}
+              className={`flex-1 flex items-center justify-center gap-2 py-2.5 text-sm font-medium transition-all ${
+                inputMode === 'paste'
+                  ? 'bg-accent text-white'
+                  : 'text-ink-muted hover:text-ink hover:bg-surface-hover'
+              }`}
+            >
+              <ClipboardPaste className="w-3.5 h-3.5" />
+              Paste text
+            </button>
           </div>
-          <div className="text-center">
-            <p className="font-medium text-ink mb-1">Drop your .pptx, .docx, or .pdf here</p>
-            <p className="text-sm text-ink-muted">or click to browse</p>
-          </div>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="*/*"
-            className="hidden"
-            onChange={handleFileChange}
-          />
+
+          {inputMode === 'file' ? (
+            <div
+              onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
+              onDragLeave={() => setIsDragging(false)}
+              onDrop={handleDrop}
+              onClick={() => fileInputRef.current?.click()}
+              className={`border-2 border-dashed rounded-2xl p-14 flex flex-col items-center gap-4 cursor-pointer transition-all ${
+                isDragging
+                  ? 'border-accent bg-accent-dim'
+                  : 'border-surface-border hover:border-accent/50 hover:bg-surface-hover'
+              }`}
+            >
+              <div className="w-14 h-14 rounded-xl bg-surface-card border border-surface-border flex items-center justify-center">
+                <Upload className="w-7 h-7 text-ink-muted" />
+              </div>
+              <div className="text-center">
+                <p className="font-medium text-ink mb-1">Drop your .pptx, .docx, or .pdf here</p>
+                <p className="text-sm text-ink-muted">or click to browse</p>
+              </div>
+              <input ref={fileInputRef} type="file" accept="*/*" className="hidden" onChange={handleFileChange} />
+            </div>
+          ) : (
+            <div className="flex flex-col gap-3">
+              <input
+                type="text"
+                placeholder="Title (optional)"
+                value={pasteName}
+                onChange={(e) => setPasteName(e.target.value)}
+                className="w-full px-4 py-2.5 rounded-xl bg-surface-card border border-surface-border text-ink placeholder-ink-muted text-sm focus:outline-none focus:border-accent transition-colors"
+              />
+              <textarea
+                placeholder="Paste your text here. Separate sections with a blank line — each section becomes a slide."
+                value={pasteText}
+                onChange={(e) => setPasteText(e.target.value)}
+                rows={10}
+                className="w-full px-4 py-3 rounded-xl bg-surface-card border border-surface-border text-ink placeholder-ink-muted text-sm focus:outline-none focus:border-accent transition-colors resize-none leading-relaxed"
+              />
+              <button
+                onClick={() => { if (pasteText.trim()) processText(pasteText.trim(), pasteName.trim()); }}
+                disabled={!pasteText.trim()}
+                className="w-full py-3 rounded-xl bg-accent hover:bg-accent/90 disabled:opacity-40 text-white font-medium text-sm flex items-center justify-center gap-2 transition-all"
+              >
+                <Sparkles className="w-4 h-4" />
+                Generate narration
+              </button>
+            </div>
+          )}
         </div>
       ) : (
         <div className="w-full max-w-lg bg-surface-card border border-surface-border rounded-2xl p-10 flex flex-col items-center gap-6">

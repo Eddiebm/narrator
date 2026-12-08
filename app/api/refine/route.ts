@@ -1,9 +1,14 @@
+export const runtime = 'edge';
+
 import { NextRequest, NextResponse } from 'next/server';
 import { MODELS } from '@/lib/models';
 
 export const maxDuration = 30;
 
 export async function POST(request: NextRequest) {
+  const apiKey = process.env.OPENROUTER_API_KEY;
+  if (!apiKey) throw new Error('OPENROUTER_API_KEY is not set');
+
   const { script, instruction, slideTitle } = (await request.json()) as {
     script: string;
     instruction: string;
@@ -14,7 +19,7 @@ export async function POST(request: NextRequest) {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
+      Authorization: `Bearer ${apiKey}`,
     },
     body: JSON.stringify({
       model: MODELS.scriptRefinement,

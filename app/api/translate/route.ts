@@ -1,6 +1,7 @@
 export const runtime = 'edge';
 
 import { NextRequest, NextResponse } from 'next/server';
+import { MODELS } from '@/lib/models';
 
 export async function POST(request: NextRequest) {
   const { text, targetLanguage } = (await request.json()) as {
@@ -26,7 +27,7 @@ export async function POST(request: NextRequest) {
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
-      model: 'google/gemini-flash-1.5',
+      model: MODELS.scriptRefinement,
       messages: [{ role: 'user', content: prompt }],
       max_tokens: 2000,
     }),

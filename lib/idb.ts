@@ -101,3 +101,13 @@ export async function loadSession(id: string): Promise<SavedSession | null> {
     req.onerror = () => reject(req.error);
   });
 }
+
+export async function clearAllSessions(): Promise<void> {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(SESSIONS_STORE, 'readwrite');
+    tx.objectStore(SESSIONS_STORE).clear();
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}

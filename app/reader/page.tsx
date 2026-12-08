@@ -87,39 +87,48 @@ export default function ReaderPage() {
     paraRefs.current[currentIdx]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }, [currentIdx]);
 
+  // Refs so the keyboard handler always calls the latest version without re-registering
+  const togglePlayRef = useRef<() => void>(() => {});
+  const skipForwardRef = useRef<() => void>(() => {});
+  const skipBackRef = useRef<() => void>(() => {});
+
   // Keyboard: space = play/pause, arrow keys = skip
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
-      if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
-      if (e.code === 'ArrowRight') { e.preventDefault(); skipForward(); }
-      if (e.code === 'ArrowLeft') { e.preventDefault(); skipBack(); }
+      if (e.code === 'Space') { e.preventDefault(); togglePlayRef.current(); }
+      if (e.code === 'ArrowRight') { e.preventDefault(); skipForwardRef.current(); }
+      if (e.code === 'ArrowLeft') { e.preventDefault(); skipBackRef.current(); }
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  });
+  }, []);
 
   const fetchAudio = useCallback(async (idx: number): Promise<string | null> => {
     if (audioCacheRef.current.has(idx)) return audioCacheRef.current.get(idx)!;
     const para = paragraphs[idx];
     if (!para) return null;
-    try {
-      const processedText = applyDict(para, loadDict());
-      const res = await fetch('/api/reader-tts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: processedText, voice, speed }),
-      });
-      if (!res.ok) throw new Error('TTS failed');
-      const blob = await res.blob();
-      blobCacheRef.current.set(idx, blob);
-      const url = URL.createObjectURL(blob);
-      audioUrlsRef.current.push(url);
-      audioCacheRef.current.set(idx, url);
-      return url;
-    } catch {
-      return null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        if (attempt > 0) await new Promise((r) => setTimeout(r, attempt * 4000));
+        const processedText = applyDict(para, loadDict());
+        const res = await fetch('/api/reader-tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: processedText, voice, speed }),
+        });
+        if (!res.ok) throw new Error('TTS failed');
+        const blob = await res.blob();
+        blobCacheRef.current.set(idx, blob);
+        const url = URL.createObjectURL(blob);
+        audioUrlsRef.current.push(url);
+        audioCacheRef.current.set(idx, url);
+        return url;
+      } catch {
+        if (attempt === 2) return null;
+      }
     }
+    return null;
   }, [paragraphs, voice, speed]);
 
   const playFrom = useCallback(async (idx: number) => {
@@ -178,6 +187,11 @@ export default function ReaderPage() {
     const prev = Math.max(currentIdx - 1, 0);
     playFrom(prev);
   }, [currentIdx, playFrom]);
+
+  // Keep keyboard refs current so the stable handler always calls latest callbacks
+  useEffect(() => { togglePlayRef.current = togglePlay; }, [togglePlay]);
+  useEffect(() => { skipForwardRef.current = skipForward; }, [skipForward]);
+  useEffect(() => { skipBackRef.current = skipBack; }, [skipBack]);
 
   const resetAudio = useCallback(() => {
     if (audioRef.current) {
@@ -381,13 +395,8 @@ export default function ReaderPage() {
     }
   }, [isListening, startListening]);
 
-  // Auto-start voice commands when a document is loaded
-  useEffect(() => {
-    if (paragraphs.length > 0 && !wantListeningRef.current) {
-      startListening();
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [paragraphs.length > 0]);
+  // Voice commands require explicit user gesture — auto-start is a no-op in Chrome,
+  // so we skip it and let the user click the mic button manually.
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => {
@@ -413,7 +422,7 @@ export default function ReaderPage() {
           content: { paragraphs, voice, speed },
         }),
       });
-      if (!res.ok) return;
+      if (!res.ok) { setError('Sharing unavailable — sharing is not configured.'); return; }
       const { url } = await res.json() as { id: string; url: string };
       setShareLink(url);
       await navigator.clipboard.writeText(url);
@@ -461,7 +470,7 @@ export default function ReaderPage() {
       {/* Header */}
       <header className="sticky top-0 z-10 bg-surface/90 backdrop-blur border-b border-surface-border">
         <div className="max-w-3xl mx-auto px-2 sm:px-4 h-14 flex items-center gap-2 sm:gap-4 overflow-x-auto scrollbar-none">
-          <button onClick={() => router.push('/')} className="text-ink-muted hover:text-ink transition-colors flex-shrink-0">
+          <button onClick={() => router.push('/')} aria-label="Go back" className="text-ink-muted hover:text-ink transition-colors flex-shrink-0">
             <ArrowLeft className="w-4 h-4" />
           </button>
           <div className="flex items-center gap-1.5 flex-shrink-0 max-w-[120px] sm:max-w-[200px] mr-auto">
@@ -731,6 +740,7 @@ export default function ReaderPage() {
               <button
                 onClick={skipBack}
                 disabled={currentIdx === 0}
+                aria-label="Skip back"
                 className="w-12 h-12 sm:w-10 sm:h-10 rounded-full bg-surface-card border border-surface-border hover:border-accent disabled:opacity-30 flex items-center justify-center transition-all"
               >
                 <SkipBack className="w-5 h-5 sm:w-4 sm:h-4" />
@@ -739,6 +749,7 @@ export default function ReaderPage() {
               <button
                 onClick={togglePlay}
                 disabled={isLoading}
+                aria-label={isPlaying ? 'Pause' : 'Play'}
                 className="w-16 h-16 sm:w-14 sm:h-14 rounded-full bg-accent hover:bg-accent/90 disabled:opacity-50 flex items-center justify-center transition-all shadow-lg"
               >
                 {isLoading ? (
@@ -753,6 +764,7 @@ export default function ReaderPage() {
               <button
                 onClick={skipForward}
                 disabled={currentIdx >= paragraphs.length - 1}
+                aria-label="Skip forward"
                 className="w-12 h-12 sm:w-10 sm:h-10 rounded-full bg-surface-card border border-surface-border hover:border-accent disabled:opacity-30 flex items-center justify-center transition-all"
               >
                 <SkipForward className="w-5 h-5 sm:w-4 sm:h-4" />
@@ -760,6 +772,7 @@ export default function ReaderPage() {
 
               <button
                 onClick={toggleListening}
+                aria-label={isListening ? 'Stop voice commands' : 'Start voice commands'}
                 title={isListening ? 'Stop voice commands' : 'Start voice commands'}
                 className={`w-12 h-12 sm:w-10 sm:h-10 rounded-full flex items-center justify-center transition-all border ${
                   isListening
